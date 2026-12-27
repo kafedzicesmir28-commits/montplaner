@@ -46,6 +46,42 @@ export const t = {
   created: 'Erstellt',
   actions: 'Aktionen',
   areYouSureDeleteEmployee: 'Sind Sie sicher, dass Sie diesen Mitarbeiter löschen möchten?',
+  employeeDeleteBlockedByHistory:
+    'Dieser Mitarbeiter hat bereits Schichten oder Urlaubseinträge und kann nicht dauerhaft gelöscht werden. Bitte deaktivieren Sie den Mitarbeiter stattdessen.',
+  confirmDeactivateEmployee:
+    'Mitarbeiter deaktivieren? Bestehende Schichten, Arbeitsstunden und Urlaubseinträge bleiben erhalten.',
+  confirmDeleteEmployeeWithoutRecords:
+    'Möchten Sie diesen Mitarbeiter endgültig löschen? Diese Aktion kann nicht rückgängig gemacht werden.',
+  confirmReactivateEmployee:
+    'Mitarbeiter wieder aktivieren? Der Mitarbeiter steht danach wieder für neue Planungen zur Verfügung.',
+  employeeDependencyCheckFailed:
+    'Die vorhandenen Einträge konnten nicht überprüft werden. Der Mitarbeiter wurde nicht gelöscht.',
+  employeeDeleteNotConfirmed:
+    'Der Mitarbeiter wurde nicht gelöscht.',
+  employeeStatusNotConfirmed:
+    'Der Mitarbeiterstatus wurde nicht geändert.',
+  inactiveEmployeesPreserved:
+    'Inaktive Mitarbeiter bleiben mit ihren bisherigen Schichten, Arbeitsstunden und Urlaubseinträgen erhalten.',
+  inactiveEmployeesHint:
+    'Neue aktuelle oder zukünftige Schichten und Urlaube sind gesperrt, bis der Status wieder aktiv ist.',
+  employeeFilterAll: 'Alle',
+  employeeFilterActive: 'Aktiv',
+  employeeFilterInactive: 'Inaktiv',
+  employeeSearchPlaceholder: 'Mitarbeiter suchen',
+  employeeSearchLabel: 'Mitarbeiter nach Name suchen',
+  employeeCountAll: 'Alle',
+  employeeCountActive: 'Aktiv',
+  employeeCountInactive: 'Inaktiv',
+  employeeNoFilterMatches:
+    'Keine Mitarbeiter entsprechen der aktuellen Suche oder dem Filter.',
+  employeeDeactivate: 'Deaktivieren',
+  employeeReactivate: 'Aktivieren',
+  employeeDeletePermanent: 'Endgültig löschen',
+  employeeEditAria: 'Mitarbeiter bearbeiten',
+  employeeDeactivateAria: 'Mitarbeiter deaktivieren',
+  employeeReactivateAria: 'Mitarbeiter aktivieren',
+  employeeDeleteAria: 'Mitarbeiter endgültig löschen',
+  employeeFilterGroupAria: 'Mitarbeiter nach Status filtern',
 
   // Stores
   storesTitle: 'Filialen',
@@ -110,6 +146,8 @@ export const t = {
   plannerNoShiftsForStore: 'Keine Schichten für diese Filiale.',
   /** Click-to-assign modal: assign absence / day-off without store+shift */
   plannerClickAssignGlobalStatus: 'Globaler Status',
+  plannerInactiveNoNewAssignment:
+    'Inaktive Mitarbeitende können keine neuen aktuellen oder zukünftigen Schichten erhalten. Historische Einträge bleiben korrigierbar.',
 
   // Vacations
   vacationsTitle: 'Urlaub (Ferie)',
@@ -123,6 +161,8 @@ export const t = {
   endDateAfterStartDate: 'Das Enddatum muss nach dem Startdatum liegen',
   vacationsPrint: 'Drucken',
   vacationsPrintTitle: 'Ferienplan',
+  inactiveEmployeeNoNewVacation:
+    'Für inaktive Mitarbeitende kann kein neuer aktueller oder zukünftiger Urlaub angelegt werden. Historische Einträge bleiben korrigierbar.',
 
   // Accountant
   accountantViewTitle: 'Buchhalteransicht',

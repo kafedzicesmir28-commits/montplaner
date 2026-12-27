@@ -1,8 +1,10 @@
 'use client';
 
+import { t } from '@/lib/translations';
+import { isEmployeeActive } from '@/lib/employeeVisibility';
 import styles from './montatsplaner.module.css';
 
-export type HeaderEmployee = { id: string; name: string };
+export type HeaderEmployee = { id: string; name: string; is_active?: boolean | null };
 
 type Props = {
   year: number;
@@ -27,7 +29,12 @@ export function HeaderRow({ year, employees }: Props) {
             className={`${styles.cell} ${styles.headerCell} ${styles.headerEmployee}`}
             scope="col"
           >
-            <span className={styles.headerEmployeeInner}>{e.name}</span>
+            <span className={styles.headerEmployeeInner}>
+              {e.name}
+              {!isEmployeeActive(e) ? (
+                <span className={styles.screenInactiveMark}> ({t.inactive})</span>
+              ) : null}
+            </span>
           </th>
         ))}
       </tr>

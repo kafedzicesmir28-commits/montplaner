@@ -69,7 +69,7 @@ export default function StoreOverviewPage() {
         supabase.from('stores').select('*').order('name', { ascending: true }),
         supabase
           .from('shift_assignments')
-          .select('*, shift:shifts(*), employee:employees(*)')
+          .select('*, shift:shifts!shift_assignments_shift_id_fkey(*), employee:employees!shift_assignments_employee_id_fkey(*)')
           .gte('date', startDate)
           .lte('date', endDate),
       ]);

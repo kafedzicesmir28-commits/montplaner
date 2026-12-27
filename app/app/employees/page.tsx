@@ -1,12 +1,22 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { Pencil, Trash2 } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Pencil, Trash2, UserCheck, UserMinus } from 'lucide-react';
 import AuthGuard from '@/components/AuthGuard';
 import Layout from '@/components/Layout';
 import { supabase } from '@/lib/supabaseClient';
 import { Employee, Store } from '@/types/database';
 import { t } from '@/lib/translations';
+import { isEmployeeActive } from '@/lib/employeeVisibility';
+import {
+  employeeHasHistoryRecords,
+  isEmployeeHistoryForeignKeyViolation,
+} from '@/lib/employeeStatusGuard';
+
+type StatusFilter = 'all' | 'active' | 'inactive';
+
+const actionButtonClass =
+  'inline-flex h-11 w-11 items-center justify-center rounded-md border border-gray-200 text-gray-600 hover:bg-gray-100 hover:text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-50';
 
 export default function EmployeesPage() {
   const [employees, setEmployees] = useState<Employee[]>([]);
@@ -20,6 +30,10 @@ export default function EmployeesPage() {
   const [isActive, setIsActive] = useState(true);
   const [hourlyRate, setHourlyRate] = useState('');
   const [storeId, setStoreId] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
 
   useEffect(() => {
     fetchEmployees();
@@ -100,17 +114,85 @@ export default function EmployeesPage() {
     ...(typeof sortOrder === 'number' ? { sort_order: sortOrder } : {}),
   });
 
+  const beginBusy = () => {
+    if (busyRef.current) return false;
+    busyRef.current = true;
+    setBusy(true);
+    return true;
+  };
+
+  const endBusy = () => {
+    busyRef.current = false;
+    setBusy(false);
+  };
+
+  const persistStatusUpdate = async (employee: Employee, nextActive: boolean) => {
+    const { data, error } = await supabase
+      .from('employees')
+      .update({ is_active: nextActive })
+      .eq('id', employee.id)
+      .select('id, is_active');
+
+    if (error) throw error;
+    const row = data?.[0];
+    if (
+      !data ||
+      data.length !== 1 ||
+      row?.id !== employee.id ||
+      (row?.is_active ?? true) !== nextActive
+    ) {
+      throw new Error(t.employeeStatusNotConfirmed);
+    }
+  };
+
+  const handleStatusChange = async (employee: Employee, nextActive: boolean) => {
+    if (busyRef.current) return;
+    const currentlyActive = isEmployeeActive(employee);
+    if (currentlyActive === nextActive) return;
+    const confirmed = nextActive
+      ? confirm(t.confirmReactivateEmployee)
+      : confirm(t.confirmDeactivateEmployee);
+    if (!confirmed) return;
+    if (!beginBusy()) return;
+
+    try {
+      await persistStatusUpdate(employee, nextActive);
+      await fetchEmployees();
+    } catch (error: any) {
+      alert('Error: ' + error.message);
+    } finally {
+      endBusy();
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busyRef.current) return;
     try {
       if (editingEmployee) {
-        const { error } = await supabase
+        const wasActive = isEmployeeActive(editingEmployee);
+        if (wasActive && !isActive && !confirm(t.confirmDeactivateEmployee)) return;
+        if (!wasActive && isActive && !confirm(t.confirmReactivateEmployee)) return;
+        if (!beginBusy()) return;
+
+        const { data, error } = await supabase
           .from('employees')
           .update(buildPayload())
-          .eq('id', editingEmployee.id);
+          .eq('id', editingEmployee.id)
+          .select('id, is_active');
 
         if (error) throw error;
+        const row = data?.[0];
+        if (
+          !data ||
+          data.length !== 1 ||
+          row?.id !== editingEmployee.id ||
+          (row?.is_active ?? true) !== isActive
+        ) {
+          throw new Error(t.employeeStatusNotConfirmed);
+        }
       } else {
+        if (!beginBusy()) return;
         const nextSortOrder = employees.length + 1;
         const { error } = await supabase
           .from('employees')
@@ -127,13 +209,16 @@ export default function EmployeesPage() {
       setIsActive(true);
       setHourlyRate('');
       setStoreId('');
-      fetchEmployees();
+      await fetchEmployees();
     } catch (error: any) {
       alert('Error: ' + error.message);
+    } finally {
+      endBusy();
     }
   };
 
   const handleEdit = (employee: Employee) => {
+    if (busyRef.current) return;
     setEditingEmployee(employee);
     setName(employee.name);
     setEmploymentStartDate(employee.employment_start_date || '');
@@ -148,23 +233,63 @@ export default function EmployeesPage() {
     setShowModal(true);
   };
 
-  const handleDelete = async (id: string) => {
-    if (!confirm(t.areYouSureDeleteEmployee)) return;
+  const offerDeactivation = async (employee: Employee) => {
+    if (!isEmployeeActive(employee)) return;
+    if (!confirm(t.confirmDeactivateEmployee)) return;
+    await persistStatusUpdate(employee, false);
+    await fetchEmployees();
+  };
 
+  const handleDelete = async (employee: Employee) => {
+    if (!beginBusy()) return;
     try {
-      const { error } = await supabase
+      let hasHistory = false;
+      try {
+        hasHistory = await employeeHasHistoryRecords(employee.id);
+      } catch (checkError: unknown) {
+        console.error('Employee dependency check failed:', checkError);
+        alert(t.employeeDependencyCheckFailed);
+        return;
+      }
+
+      if (hasHistory) {
+        alert(t.employeeDeleteBlockedByHistory);
+        await offerDeactivation(employee);
+        return;
+      }
+
+      if (!confirm(t.confirmDeleteEmployeeWithoutRecords)) return;
+
+      const { data, error } = await supabase
         .from('employees')
         .delete()
-        .eq('id', id);
+        .eq('id', employee.id)
+        .select('id');
 
-      if (error) throw error;
-      fetchEmployees();
+      if (error) {
+        if (isEmployeeHistoryForeignKeyViolation(error)) {
+          alert(t.employeeDeleteBlockedByHistory);
+          await offerDeactivation(employee);
+          return;
+        }
+        throw error;
+      }
+
+      if (!data || data.length !== 1 || data[0]?.id !== employee.id) {
+        alert(t.employeeDeleteNotConfirmed);
+        return;
+      }
+
+      await fetchEmployees();
     } catch (error: any) {
       alert('Error: ' + error.message);
+    } finally {
+      endBusy();
     }
   };
 
   const handleCloseModal = () => {
+    if (busyRef.current) return;
     setShowModal(false);
     setEditingEmployee(null);
     setName('');
@@ -176,6 +301,7 @@ export default function EmployeesPage() {
   };
 
   const handleAddEmployee = () => {
+    if (busyRef.current) return;
     setEditingEmployee(null);
     setName('');
     setEmploymentStartDate('');
@@ -186,11 +312,30 @@ export default function EmployeesPage() {
     setShowModal(true);
   };
 
+  const activeCount = useMemo(
+    () => employees.filter((employee) => isEmployeeActive(employee)).length,
+    [employees],
+  );
+  const inactiveCount = employees.length - activeCount;
+
+  const filteredEmployees = useMemo(() => {
+    const query = searchQuery.trim().toLocaleLowerCase('de');
+    return employees.filter((employee) => {
+      const matchesStatus =
+        statusFilter === 'all' ||
+        (statusFilter === 'active' && isEmployeeActive(employee)) ||
+        (statusFilter === 'inactive' && !isEmployeeActive(employee));
+      const matchesSearch =
+        query.length === 0 || employee.name.toLocaleLowerCase('de').includes(query);
+      return matchesStatus && matchesSearch;
+    });
+  }, [employees, searchQuery, statusFilter]);
+
   if (loading) {
     return (
       <AuthGuard>
         <Layout>
-          <div className="text-center">Loading...</div>
+          <div className="text-center">{t.loading}</div>
         </Layout>
       </AuthGuard>
     );
@@ -199,22 +344,81 @@ export default function EmployeesPage() {
   return (
     <AuthGuard>
       <Layout>
-        <div className="space-y-6">
-          <div className="flex justify-between items-center">
-            <h1 className="text-3xl font-bold text-gray-900">{t.employeesTitle}</h1>
+        <div className="min-w-0 space-y-6 overflow-x-hidden">
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+            <div className="min-w-0">
+              <h1 className="text-3xl font-bold text-gray-900">{t.employeesTitle}</h1>
+              <p className="mt-1 max-w-3xl text-sm text-gray-600">{t.inactiveEmployeesPreserved}</p>
+              <p className="mt-1 max-w-3xl text-sm text-gray-600">{t.inactiveEmployeesHint}</p>
+            </div>
             <button
+              type="button"
               onClick={handleAddEmployee}
-              className="rounded-md bg-blue-600 px-4 py-2 text-white hover:bg-blue-700"
+              disabled={busy}
+              className="inline-flex h-11 shrink-0 items-center justify-center rounded-md bg-blue-600 px-4 py-2 text-white hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {t.addEmployee}
             </button>
           </div>
 
-          <div className="overflow-hidden rounded-xl border border-blue-100 bg-white shadow">
-            <table className="min-w-full table-fixed divide-y divide-gray-200">
+          <div className="flex flex-col gap-3 rounded-xl border border-blue-100 bg-white p-4 shadow sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+            <div className="flex min-w-0 flex-1 flex-col gap-3 sm:flex-row sm:items-center">
+              <label className="sr-only" htmlFor="employee-search">
+                {t.employeeSearchLabel}
+              </label>
+              <input
+                id="employee-search"
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={t.employeeSearchPlaceholder}
+                aria-label={t.employeeSearchLabel}
+                className="h-11 w-full min-w-0 rounded-md border-2 border-gray-300 bg-white px-3 py-2 text-gray-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:max-w-xs"
+              />
+              <div
+                className="flex flex-wrap gap-2"
+                role="group"
+                aria-label={t.employeeFilterGroupAria}
+              >
+                {([
+                  ['all', t.employeeFilterAll],
+                  ['active', t.employeeFilterActive],
+                  ['inactive', t.employeeFilterInactive],
+                ] as const).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    aria-pressed={statusFilter === value}
+                    onClick={() => setStatusFilter(value)}
+                    className={`inline-flex h-11 items-center rounded-md border px-3 py-2 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-blue-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                      statusFilter === value
+                        ? 'border-blue-600 bg-blue-50 text-blue-800'
+                        : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-3 text-sm text-gray-700">
+              <span>
+                {t.employeeCountAll}: <strong>{employees.length}</strong>
+              </span>
+              <span>
+                {t.employeeCountActive}: <strong>{activeCount}</strong>
+              </span>
+              <span>
+                {t.employeeCountInactive}: <strong>{inactiveCount}</strong>
+              </span>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto rounded-xl border border-blue-100 bg-white shadow">
+            <table className="min-w-[1180px] w-full table-fixed divide-y divide-gray-200">
               <thead className="bg-gradient-to-r from-blue-50 via-indigo-50 to-cyan-50">
                 <tr>
-                  <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-gray-500">
+                  <th className="w-[220px] px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-gray-500">
                     {t.employeeName}
                   </th>
                   <th className="w-[170px] px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-gray-500">
@@ -235,92 +439,138 @@ export default function EmployeesPage() {
                   <th className="w-[150px] px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-gray-500">
                     {t.created}
                   </th>
-                  <th className="w-[130px] px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-gray-500">
+                  <th className="w-[180px] px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-gray-500">
                     {t.actions}
                   </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-200 bg-white">
-                  {employees.map((employee, index) => (
-                  <tr
-                    key={employee.id}
-                    className={`transition-colors ${
-                      index % 2 === 0
-                        ? 'bg-white'
-                        : 'bg-slate-50'
-                    }`}
-                  >
-                    <td className="truncate px-4 py-3 text-sm font-medium text-gray-900">
-                      {employee.name}
-                    </td>
-                    <td className="px-4 py-3 text-sm text-gray-600">
-                      {employee.employment_start_date
-                        ? new Date(employee.employment_start_date).toLocaleDateString()
-                        : '-'}
-                    </td>
-                    <td className="px-4 py-3 text-sm text-gray-600">
-                      {employee.birth_date ? new Date(employee.birth_date).toLocaleDateString() : '-'}
-                    </td>
-                    <td className="truncate px-4 py-3 text-sm text-gray-700">
-                      {stores.find((s) => s.id === employee.store_id)?.name || t.unassignedStore}
-                    </td>
-                    <td className="px-4 py-3">
-                      <span
-                        className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${
-                          employee.is_active ?? true
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : 'bg-gray-200 text-gray-700'
-                        }`}
-                      >
-                        {(employee.is_active ?? true) ? t.active : t.inactive}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-right text-sm tabular-nums text-gray-700">
-                      {employee.hourly_rate != null && Number.isFinite(Number(employee.hourly_rate))
-                        ? new Intl.NumberFormat('de-DE', {
-                            style: 'currency',
-                            currency: 'EUR',
-                            minimumFractionDigits: 2,
-                            maximumFractionDigits: 2,
-                          }).format(Number(employee.hourly_rate))
-                        : '—'}
-                    </td>
-                    <td className="px-4 py-3 text-sm text-gray-500">
-                      {new Date(employee.created_at).toLocaleDateString()}
-                    </td>
-                    <td className="px-4 py-3 text-right text-sm font-medium">
-                      <button
-                        onClick={() => handleEdit(employee)}
-                        title="Edit"
-                        aria-label="Edit"
-                        className="mr-2 inline-flex h-8 w-8 items-center justify-center rounded-md border border-gray-200 text-gray-600 hover:bg-gray-100 hover:text-gray-900"
-                      >
-                        <Pencil size={16} />
-                      </button>
-                      <button
-                        onClick={() => handleDelete(employee.id)}
-                        title="Delete"
-                        aria-label="Delete"
-                        className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-gray-200 text-gray-600 hover:border-red-200 hover:bg-red-50 hover:text-red-700"
-                      >
-                        <Trash2 size={16} />
-                      </button>
+                {filteredEmployees.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="px-4 py-8 text-center text-sm text-gray-600">
+                      {t.employeeNoFilterMatches}
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  filteredEmployees.map((employee, index) => {
+                    const active = isEmployeeActive(employee);
+                    return (
+                      <tr
+                        key={employee.id}
+                        className={`transition-colors ${
+                          active
+                            ? index % 2 === 0
+                              ? 'bg-white'
+                              : 'bg-slate-50'
+                            : 'bg-slate-100 text-gray-600'
+                        }`}
+                      >
+                        <td
+                          className={`truncate px-4 py-3 text-sm font-medium ${
+                            active ? 'text-gray-900' : 'text-gray-700'
+                          }`}
+                        >
+                          {employee.name}
+                        </td>
+                        <td className={`px-4 py-3 text-sm ${active ? 'text-gray-600' : 'text-gray-500'}`}>
+                          {employee.employment_start_date
+                            ? new Date(employee.employment_start_date).toLocaleDateString()
+                            : '-'}
+                        </td>
+                        <td className={`px-4 py-3 text-sm ${active ? 'text-gray-600' : 'text-gray-500'}`}>
+                          {employee.birth_date ? new Date(employee.birth_date).toLocaleDateString() : '-'}
+                        </td>
+                        <td className={`truncate px-4 py-3 text-sm ${active ? 'text-gray-700' : 'text-gray-600'}`}>
+                          {stores.find((s) => s.id === employee.store_id)?.name || t.unassignedStore}
+                        </td>
+                        <td className="px-4 py-3">
+                          <span
+                            className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${
+                              active
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-gray-200 text-gray-700'
+                            }`}
+                          >
+                            {active ? t.active : t.inactive}
+                          </span>
+                        </td>
+                        <td className={`px-4 py-3 text-right text-sm tabular-nums ${active ? 'text-gray-700' : 'text-gray-600'}`}>
+                          {employee.hourly_rate != null && Number.isFinite(Number(employee.hourly_rate))
+                            ? new Intl.NumberFormat('de-DE', {
+                                style: 'currency',
+                                currency: 'EUR',
+                                minimumFractionDigits: 2,
+                                maximumFractionDigits: 2,
+                              }).format(Number(employee.hourly_rate))
+                            : '—'}
+                        </td>
+                        <td className={`px-4 py-3 text-sm ${active ? 'text-gray-500' : 'text-gray-500'}`}>
+                          {new Date(employee.created_at).toLocaleDateString()}
+                        </td>
+                        <td className="px-4 py-3 text-right text-sm font-medium">
+                          <div className="flex justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleEdit(employee)}
+                              disabled={busy}
+                              title={t.employeeEditAria}
+                              aria-label={t.employeeEditAria}
+                              className={actionButtonClass}
+                            >
+                              <Pencil size={16} />
+                            </button>
+                            {active ? (
+                              <button
+                                type="button"
+                                onClick={() => void handleStatusChange(employee, false)}
+                                disabled={busy}
+                                title={t.employeeDeactivateAria}
+                                aria-label={t.employeeDeactivateAria}
+                                className={actionButtonClass}
+                              >
+                                <UserMinus size={16} />
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => void handleStatusChange(employee, true)}
+                                disabled={busy}
+                                title={t.employeeReactivateAria}
+                                aria-label={t.employeeReactivateAria}
+                                className={actionButtonClass}
+                              >
+                                <UserCheck size={16} />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => void handleDelete(employee)}
+                              disabled={busy}
+                              title={t.employeeDeletePermanent}
+                              aria-label={t.employeeDeleteAria}
+                              className={`${actionButtonClass} hover:border-red-200 hover:bg-red-50 hover:text-red-700`}
+                            >
+                              <Trash2 size={16} />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
             </table>
           </div>
 
           {showModal && (
-            <div className="fixed inset-0 bg-gray-600 bg-opacity-50 overflow-y-auto h-full w-full z-50">
-              <div className="relative top-20 mx-auto p-5 border w-96 shadow-lg rounded-md bg-white">
-                <h3 className="text-lg font-bold text-gray-900 mb-4">
+            <div className="fixed inset-0 z-50 h-full w-full overflow-y-auto bg-gray-600 bg-opacity-50">
+              <div className="relative top-20 mx-auto w-[min(24rem,calc(100%-1.5rem))] rounded-md border bg-white p-5 shadow-lg">
+                <h3 className="mb-4 text-lg font-bold text-gray-900">
                   {editingEmployee ? t.editEmployee : t.addEmployee}
                 </h3>
                 <form onSubmit={handleSubmit}>
                   <div className="mb-4">
-                    <label className="block text-sm font-medium text-gray-700 mb-1">
+                    <label className="mb-1 block text-sm font-medium text-gray-700">
                       {t.employeeName}
                     </label>
                     <input
@@ -328,8 +578,9 @@ export default function EmployeesPage() {
                       value={name}
                       onChange={(e) => setName(e.target.value)}
                       required
-                      className="w-full rounded-md border-2 border-gray-300 bg-white px-3 py-2 text-gray-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                      placeholder="Employee name"
+                      disabled={busy}
+                      className="w-full rounded-md border-2 border-gray-300 bg-white px-3 py-2 text-gray-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-gray-100"
+                      placeholder={t.employeeName}
                     />
                   </div>
                   <div className="mb-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -341,7 +592,8 @@ export default function EmployeesPage() {
                         type="date"
                         value={employmentStartDate}
                         onChange={(e) => setEmploymentStartDate(e.target.value)}
-                        className="w-full rounded-md border-2 border-gray-300 bg-white px-3 py-2 text-gray-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        disabled={busy}
+                        className="w-full rounded-md border-2 border-gray-300 bg-white px-3 py-2 text-gray-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-gray-100"
                       />
                     </div>
                     <div>
@@ -350,7 +602,8 @@ export default function EmployeesPage() {
                         type="date"
                         value={birthDate}
                         onChange={(e) => setBirthDate(e.target.value)}
-                        className="w-full rounded-md border-2 border-gray-300 bg-white px-3 py-2 text-gray-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        disabled={busy}
+                        className="w-full rounded-md border-2 border-gray-300 bg-white px-3 py-2 text-gray-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-gray-100"
                       />
                     </div>
                   </div>
@@ -359,7 +612,8 @@ export default function EmployeesPage() {
                     <select
                       value={storeId}
                       onChange={(e) => setStoreId(e.target.value)}
-                      className="w-full rounded-md border-2 border-gray-300 bg-white px-3 py-2 text-gray-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      disabled={busy}
+                      className="w-full rounded-md border-2 border-gray-300 bg-white px-3 py-2 text-gray-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-gray-100"
                     >
                       <option value="">{t.unassignedStore}</option>
                       {stores.map((store) => (
@@ -374,7 +628,8 @@ export default function EmployeesPage() {
                     <select
                       value={isActive ? 'active' : 'inactive'}
                       onChange={(e) => setIsActive(e.target.value === 'active')}
-                      className="w-full rounded-md border-2 border-gray-300 bg-white px-3 py-2 text-gray-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      disabled={busy}
+                      className="w-full rounded-md border-2 border-gray-300 bg-white px-3 py-2 text-gray-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-gray-100"
                     >
                       <option value="active">{t.active}</option>
                       <option value="inactive">{t.inactive}</option>
@@ -388,7 +643,8 @@ export default function EmployeesPage() {
                       value={hourlyRate}
                       onChange={(e) => setHourlyRate(e.target.value)}
                       placeholder="z. B. 24,50"
-                      className="w-full rounded-md border-2 border-gray-300 bg-white px-3 py-2 text-gray-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      disabled={busy}
+                      className="w-full rounded-md border-2 border-gray-300 bg-white px-3 py-2 text-gray-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-gray-100"
                     />
                     <p className="mt-1 text-xs text-gray-500">{t.hourlyRateHint}</p>
                   </div>
@@ -396,13 +652,15 @@ export default function EmployeesPage() {
                     <button
                       type="button"
                       onClick={handleCloseModal}
-                      className="px-4 py-2 bg-gray-200 text-gray-700 rounded-md hover:bg-gray-300"
+                      disabled={busy}
+                      className="h-11 rounded-md bg-gray-200 px-4 py-2 text-gray-700 hover:bg-gray-300 focus:outline-none focus:ring-2 focus:ring-blue-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {t.cancel}
                     </button>
                     <button
                       type="submit"
-                      className="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700"
+                      disabled={busy}
+                      className="h-11 rounded-md bg-blue-600 px-4 py-2 text-white hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {editingEmployee ? t.update : t.create}
                     </button>
@@ -416,4 +674,3 @@ export default function EmployeesPage() {
     </AuthGuard>
   );
 }
-

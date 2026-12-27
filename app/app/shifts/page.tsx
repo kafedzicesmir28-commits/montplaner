@@ -77,7 +77,7 @@ export default function ShiftsPage() {
       const [shiftsRes, storesRes] = await Promise.all([
         supabase
           .from('shifts')
-          .select('*, store:stores(id,name,color)')
+          .select('*, store:stores!shifts_store_id_fkey(id,name,color)')
           .order('is_global', { ascending: false })
           .order('start_time'),
         supabase.from('stores').select('id,name,color').order('name'),

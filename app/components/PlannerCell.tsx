@@ -22,6 +22,7 @@ import {
 import { LogisticsMarkerCorner } from '@/components/LogisticsMarkers';
 import { t } from '@/lib/translations';
 import { getStoreColor } from '@/lib/storeColors';
+import { assertCanInsertAssignment, assertCanUpdateAssignment } from '@/lib/employeeStatusGuard';
 
 /** Full row from API; used by PlannerGrid and exports. */
 export type PlannerAssignment = ShiftAssignment;
@@ -360,6 +361,10 @@ export default function PlannerCell({
     setSaveError(null);
     try {
       if (assignment) {
+        await assertCanUpdateAssignment(
+          { employeeId, date: dateStr },
+          { employeeId, date: dateStr }
+        );
         const { error } = await supabase
           .from('shift_assignments')
           .update({
@@ -371,6 +376,7 @@ export default function PlannerCell({
           .eq('id', assignment.id);
         if (error) throw error;
       } else {
+        await assertCanInsertAssignment(employeeId, dateStr);
         const { error } = await supabase.from('shift_assignments').insert(
           {
             employee_id: employeeId,
@@ -508,6 +514,10 @@ export default function PlannerCell({
     setSaving(true);
     setSaveError(null);
     try {
+      await assertCanUpdateAssignment(
+        { employeeId, date: dateStr },
+        { employeeId, date: dateStr }
+      );
       const { error } = await supabase
         .from('shift_assignments')
         .update({
@@ -530,7 +540,7 @@ export default function PlannerCell({
     } finally {
       setSaving(false);
     }
-  }, [assignment, onCloseCellEdit, onSaved, shift]);
+  }, [assignment, dateStr, employeeId, onCloseCellEdit, onSaved, shift]);
 
   let backgroundColor: string;
   let color: string;

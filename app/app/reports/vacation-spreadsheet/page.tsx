@@ -6,6 +6,13 @@ import Layout from '@/components/Layout';
 import { supabase } from '@/lib/supabaseClient';
 import type { Employee, Vacation } from '@/types/database';
 import { formatErrorMessage } from '@/lib/utils';
+import {
+  berlinYear,
+  employeeIdsWithActivityInRange,
+  filterEmployeesForPeriod,
+  isEmployeeActive,
+} from '@/lib/employeeVisibility';
+import { t } from '@/lib/translations';
 
 type WeekCell = {
   weekNumber: number;
@@ -64,7 +71,7 @@ function intersects(startA: Date, endA: Date, startB: Date, endB: Date): boolean
 const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'];
 
 export default function VacationSpreadsheetPage() {
-  const [year, setYear] = useState(new Date().getFullYear());
+  const [year, setYear] = useState(() => berlinYear());
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [vacations, setVacations] = useState<Vacation[]>([]);
   const [loading, setLoading] = useState(true);
@@ -90,8 +97,11 @@ export default function VacationSpreadsheetPage() {
       if (empRes.error) throw empRes.error;
       if (vacRes.error) throw vacRes.error;
 
-      setEmployees((empRes.data || []) as Employee[]);
-      setVacations((vacRes.data || []) as Vacation[]);
+      const allEmployees = (empRes.data || []) as Employee[];
+      const yearVacations = (vacRes.data || []) as Vacation[];
+      const activityIds = employeeIdsWithActivityInRange([], yearVacations, yearStart, yearEnd);
+      setEmployees(filterEmployeesForPeriod(allEmployees, activityIds));
+      setVacations(yearVacations);
     } catch (e: unknown) {
       setError(formatErrorMessage(e));
       setEmployees([]);
@@ -130,7 +140,7 @@ export default function VacationSpreadsheetPage() {
 
   const yearOptions = useMemo(() => {
     const out: number[] = [];
-    for (let y = new Date().getFullYear() - 1; y <= 2040; y++) out.push(y);
+    for (let y = berlinYear() - 1; y <= 2040; y++) out.push(y);
     return out;
   }, []);
 
@@ -198,6 +208,9 @@ export default function VacationSpreadsheetPage() {
                       <tr key={emp.id} className={rowIdx % 2 === 0 ? 'bg-white' : 'bg-gray-50'}>
                         <td className="sticky left-0 z-10 border border-gray-300 bg-inherit px-3 py-1.5 font-medium text-gray-900">
                           {emp.name}
+                          {!isEmployeeActive(emp) ? (
+                            <span className="print:hidden"> ({t.inactive})</span>
+                          ) : null}
                         </td>
                         {weeks.map((w) => {
                           const vacDaysInWeek = empVac.reduce((sum, v) => {

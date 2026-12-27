@@ -9,6 +9,7 @@ import { t } from '@/lib/translations';
 import PlannerCell, { type PlannerAssignment } from '@/components/PlannerCell';
 import { PlannerClickAssignModal } from '@/components/PlannerClickAssignModal';
 import { pickCellDisplayAssignments } from '@/lib/plannerDayAssignments';
+import { canCreateAssignmentOnDate, isEmployeeActive } from '@/lib/employeeVisibility';
 
 type StoreRow = Store & { color?: string | null };
 type AssignmentWithStore = PlannerAssignment & { store?: StoreRow | null };
@@ -392,7 +393,7 @@ export default function PlannerGrid({
                   <Fragment key={`hdr-${seg.weekYear}-W${seg.weekNumber}-${formatDate(seg.days[0]!)}`}>
                     {seg.days.map((day, dayIndex) => (
                       <th
-                        key={day.toISOString()}
+                        key={formatDate(day)}
                         scope="col"
                         className={`sticky top-[28px] z-20 border border-gray-200 px-0.5 py-1.5 text-center text-[11px] font-bold uppercase text-gray-700 ${
                           segIdx % 2 === 0 ? 'bg-[#f8fafc]' : 'bg-[#f3f6fb]'
@@ -429,6 +430,9 @@ export default function PlannerGrid({
                 const workerCardBgColor = '#ffffff';
                 const rowBgColor = rowIndex % 2 === 0 ? '#FFFFFF' : '#E6F0FF';
                 const displayedPosition = rowIndex + 1;
+                const employeeNameLabel = isEmployeeActive(employee)
+                  ? employee.name
+                  : `${employee.name} (${t.inactive})`;
                 return (
                   <tr key={employee.id} style={{ backgroundColor: rowBgColor }}>
                   <th
@@ -486,12 +490,16 @@ export default function PlannerGrid({
                       <Link
                         href={`${employeeProfileBasePath}/${employee.id}`}
                         className="text-[15px] font-semibold leading-[1.3] tracking-[0.2px] underline decoration-gray-400 underline-offset-2 hover:decoration-gray-700"
+                        title={!isEmployeeActive(employee) ? t.plannerInactiveNoNewAssignment : undefined}
                       >
-                        {employee.name}
+                        {employeeNameLabel}
                       </Link>
                     ) : (
-                      <span className="text-[15px] font-semibold leading-[1.3] tracking-[0.2px]">
-                        {employee.name}
+                      <span
+                        className="text-[15px] font-semibold leading-[1.3] tracking-[0.2px]"
+                        title={!isEmployeeActive(employee) ? t.plannerInactiveNoNewAssignment : undefined}
+                      >
+                        {employeeNameLabel}
                       </span>
                     )}
                   </th>
@@ -531,6 +539,10 @@ export default function PlannerGrid({
                       weekTotal += cellHours;
 
                       const isUnavailable = unavailableDayKeySet.has(cellKey);
+                      const cellHasAssignment = dayAssignments.length > 0;
+                      const allowNewOnDate = canCreateAssignmentOnDate(employee, dateStr);
+                      const cellReadOnly =
+                        readOnly || (!allowNewOnDate && !cellHasAssignment);
                       const dateLabel = day.toLocaleDateString('de-DE', {
                         weekday: 'short',
                         day: 'numeric',
@@ -557,10 +569,10 @@ export default function PlannerGrid({
                           isUnavailable={isUnavailable}
                           onStoreDrop={onStoreDrop}
                           onStatusDrop={onStatusDrop}
-                          isEditing={!readOnly && !isVacation && !isUnavailable && editingThisCell}
+                          isEditing={!cellReadOnly && !isVacation && !isUnavailable && editingThisCell}
                           editingAssignmentId={editingAssignmentId}
                           allShiftAssignments={shiftAssignments}
-                          readOnly={readOnly}
+                          readOnly={cellReadOnly}
                           printLayout={printLayout}
                           weekDividerRight={
                             !printWeeklyTotals &&
@@ -569,7 +581,7 @@ export default function PlannerGrid({
                           }
                           rowBackgroundColor={rowBgColor}
                           onActivate={() => {
-                            if (!readOnly && !isVacation && !isUnavailable) {
+                            if (!cellReadOnly && !isVacation && !isUnavailable) {
                               setEditingCell({
                                 employeeId: employee.id,
                                 dateStr,
@@ -578,12 +590,12 @@ export default function PlannerGrid({
                             }
                           }}
                           onActivateAssignment={(assignmentId) => {
-                            if (!readOnly && !isVacation && !isUnavailable) {
+                            if (!cellReadOnly && !isVacation && !isUnavailable) {
                               setEditingCell({ employeeId: employee.id, dateStr, assignmentId });
                             }
                           }}
                           onClickAssignAdd={
-                            !readOnly && stores.length > 0 && !statusAssignment
+                            !cellReadOnly && allowNewOnDate && stores.length > 0 && !statusAssignment
                               ? () =>
                                   setClickAssignTarget({
                                     employeeId: employee.id,
@@ -596,7 +608,7 @@ export default function PlannerGrid({
                               : undefined
                           }
                           onClickAssignEmpty={
-                            !readOnly && stores.length > 0 && shiftAssignments.length === 0
+                            !cellReadOnly && allowNewOnDate && stores.length > 0 && shiftAssignments.length === 0
                               ? () =>
                                   setClickAssignTarget({
                                     employeeId: employee.id,

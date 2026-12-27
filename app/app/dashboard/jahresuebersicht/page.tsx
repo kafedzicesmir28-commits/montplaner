@@ -13,6 +13,14 @@ import {
 } from '@/lib/hoursCalculator';
 import { calculateHours, formatDate, formatErrorMessage } from '@/lib/utils';
 import { PLANNER_ASSIGNMENTS_CHANGED } from '@/lib/plannerEvents';
+import {
+  berlinYear,
+  employeeIdsWithActivityInRange,
+  employeeOptionLabel,
+  filterEmployeesForPeriod,
+} from '@/lib/employeeVisibility';
+import { fetchAllPaged } from '@/lib/supabasePaged';
+import { t } from '@/lib/translations';
 
 type EmployeeRow = {
   id: string;
@@ -115,7 +123,7 @@ function fmt2(value: number) {
 export default function JahresuebersichtPage() {
   const [employees, setEmployees] = useState<EmployeeRow[]>([]);
   const [selectedEmployeeId, setSelectedEmployeeId] = useState('');
-  const [year, setYear] = useState(new Date().getFullYear());
+  const [year, setYear] = useState(() => berlinYear());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -146,12 +154,38 @@ export default function JahresuebersichtPage() {
   );
 
   const loadEmployees = useCallback(async () => {
-    const { data, error } = await supabase.from('employees').select('*').order('name');
-    if (error) throw error;
-    const rows = (data ?? []) as EmployeeRow[];
+    const yearStart = `${year}-01-01`;
+    const yearEnd = `${year}-12-31`;
+    const [empRes, assignPaged, vacPaged] = await Promise.all([
+      supabase.from('employees').select('*').order('name'),
+      fetchAllPaged<{ employee_id: string; date: string }>((from, to) =>
+        supabase
+          .from('shift_assignments')
+          .select('employee_id, date')
+          .gte('date', yearStart)
+          .lte('date', yearEnd)
+          .order('date', { ascending: true })
+          .range(from, to)
+      ),
+      fetchAllPaged<{ employee_id: string; start_date: string; end_date: string }>((from, to) =>
+        supabase
+          .from('vacations')
+          .select('employee_id, start_date, end_date')
+          .lte('start_date', yearEnd)
+          .gte('end_date', yearStart)
+          .order('start_date', { ascending: true })
+          .range(from, to)
+      ),
+    ]);
+    if (empRes.error) throw empRes.error;
+    if (assignPaged.error) throw assignPaged.error;
+    if (vacPaged.error) throw vacPaged.error;
+    const allRows = (empRes.data ?? []) as EmployeeRow[];
+    const activityIds = employeeIdsWithActivityInRange(assignPaged.data, vacPaged.data, yearStart, yearEnd);
+    const rows = filterEmployeesForPeriod(allRows, activityIds);
     setEmployees(rows);
-    setSelectedEmployeeId((prev) => prev || rows[0]?.id || '');
-  }, []);
+    setSelectedEmployeeId((prev) => (rows.some((row) => row.id === prev) ? prev : rows[0]?.id || ''));
+  }, [year]);
 
   const loadYearData = useCallback(async () => {
     if (!selectedEmployeeId) {
@@ -167,7 +201,7 @@ export default function JahresuebersichtPage() {
       supabase
         .from('shift_assignments')
         .select(
-          'employee_id, date, assignment_type, custom_start_time, custom_end_time, custom_break_minutes, shift_id, store_id, shift:shifts(*)'
+          'employee_id, date, assignment_type, custom_start_time, custom_end_time, custom_break_minutes, shift_id, store_id, shift:shifts!shift_assignments_shift_id_fkey(*)'
         )
         .eq('employee_id', selectedEmployeeId)
         .gte('date', start)
@@ -557,7 +591,10 @@ export default function JahresuebersichtPage() {
                 >
                   {employees.map((emp) => (
                     <option key={emp.id} value={emp.id}>
-                      {emp.name}
+                      {employeeOptionLabel(
+                        { name: emp.name, is_active: emp.is_active as boolean | null | undefined },
+                        t.inactive
+                      )}
                     </option>
                   ))}
                 </select>

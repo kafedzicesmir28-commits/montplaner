@@ -9,6 +9,7 @@ import { formatDate, formatErrorMessage, formatWorkHoursDisplay } from '@/lib/ut
 import { t } from '@/lib/translations';
 import type { Employee, Shift, ShiftAssignment, Store } from '@/types/database';
 import { getCurrentAuthProfile } from '@/lib/authProfile';
+import { berlinCalendarDate, employeeOptionLabel } from '@/lib/employeeVisibility';
 
 type AssignmentRow = ShiftAssignment & {
   custom_start_time?: string | null;
@@ -42,7 +43,7 @@ function yearOptions(): number[] {
 const MONTH_INDEXES = Array.from({ length: 12 }, (_, i) => i);
 
 export default function EmployeeMonthlyReport() {
-  const now = new Date();
+  const now = berlinCalendarDate();
   const [selectedEmployeeId, setSelectedEmployeeId] = useState('');
   const [selectedMonth, setSelectedMonth] = useState<number>(now.getMonth());
   const [selectedYear, setSelectedYear] = useState<number>(now.getFullYear());
@@ -102,7 +103,7 @@ export default function EmployeeMonthlyReport() {
     try {
       const { data, error } = await supabase
         .from('shift_assignments')
-        .select('*, shift:shifts(*), store:stores(*)')
+        .select('*, shift:shifts!shift_assignments_shift_id_fkey(*), store:stores!shift_assignments_store_id_fkey(*)')
         .eq('employee_id', selectedEmployeeId)
         .gte('date', fromDate)
         .lte('date', toDate)
@@ -237,7 +238,7 @@ export default function EmployeeMonthlyReport() {
             >
               {employees.map((employee) => (
                 <option key={employee.id} value={employee.id}>
-                  {employee.name}
+                  {employeeOptionLabel(employee, t.inactive)}
                 </option>
               ))}
             </select>

@@ -5,6 +5,7 @@ import { supabase } from '@/lib/supabaseClient';
 import { formatErrorMessage, parseYmdLocal } from '@/lib/utils';
 import { t } from '@/lib/translations';
 import type { Employee, Vacation } from '@/types/database';
+import { berlinCalendarDate, employeeOptionLabel } from '@/lib/employeeVisibility';
 
 const FILTER_ALL = '__all__';
 
@@ -36,8 +37,7 @@ function absencePeriodLabel(startDate: string, endDate: string): string {
 type VacationPhase = 'current' | 'past' | 'upcoming';
 
 function vacationPhase(startDate: string, endDate: string): VacationPhase {
-  const now = new Date();
-  const today0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const today0 = berlinCalendarDate();
   const start = parseYmdLocal(startDate);
   const end = parseYmdLocal(endDate);
   if (today0 > end) return 'past';
@@ -91,7 +91,7 @@ export default function EmployeeVacationReport() {
     try {
       let q = supabase
         .from('vacations')
-        .select('*, employee:employees(*)')
+        .select('*, employee:employees!vacations_employee_id_fkey(*)')
         .order('start_date', { ascending: false });
 
       if (filterEmployeeId !== FILTER_ALL) {
@@ -162,7 +162,7 @@ export default function EmployeeVacationReport() {
             <option value={FILTER_ALL}>{t.filterAllEmployees}</option>
             {employees.map((employee) => (
               <option key={employee.id} value={employee.id}>
-                {employee.name}
+                {employeeOptionLabel(employee, t.inactive)}
               </option>
             ))}
           </select>

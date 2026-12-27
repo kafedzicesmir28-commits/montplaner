@@ -9,4 +9,10 @@ if (!supabaseUrl || !supabaseAnonKey) {
   );
 }
 
+if (supabaseAnonKey.startsWith('sb_secret_')) {
+  throw new Error(
+    'NEXT_PUBLIC_SUPABASE_ANON_KEY must be a publishable key. Secret keys belong only in server-side environment variables.'
+  );
+}
+
 export const supabase = createClient(supabaseUrl, supabaseAnonKey);

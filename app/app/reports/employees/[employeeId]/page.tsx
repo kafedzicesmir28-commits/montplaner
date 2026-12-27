@@ -24,6 +24,8 @@ import {
 import { LogisticsMarkerBar } from '@/components/LogisticsMarkers';
 import { logisticsDisplayForStore, weekdayFromDateStr } from '@/lib/storeOrderReminders';
 import { resolveStoreColor } from '@/lib/storeColors';
+import { berlinYear, berlinYearMonth, isEmployeeActive } from '@/lib/employeeVisibility';
+import { t } from '@/lib/translations';
 
 type AssignmentRow = ShiftAssignment & {
   custom_start_time?: string | null;
@@ -55,8 +57,7 @@ export default function EmployeeMonthlyReportPage() {
   const employeeId = typeof params.employeeId === 'string' ? params.employeeId : '';
 
   const [monthValue, setMonthValue] = useState(() => {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    return berlinYearMonth();
   });
 
   const [employee, setEmployee] = useState<Employee | null>(null);
@@ -70,7 +71,7 @@ export default function EmployeeMonthlyReportPage() {
 
   const { year, monthIndex, monthStart, monthEnd } = useMemo(() => {
     const [y, m] = monthValue.split('-').map(Number);
-    const year = y || new Date().getFullYear();
+    const year = y || berlinYear();
     const monthIndex = (m || 1) - 1;
     const first = new Date(year, monthIndex, 1);
     const last = new Date(year, monthIndex + 1, 0);
@@ -94,7 +95,7 @@ export default function EmployeeMonthlyReportPage() {
         supabase
           .from('shift_assignments')
           .select(
-            '*, shift:shifts(*), store:stores(id,name,order_days,delivery_days,fresh_order_days,fresh_delivery_days)'
+            '*, shift:shifts!shift_assignments_shift_id_fkey(*), store:stores!shift_assignments_store_id_fkey(id,name,order_days,delivery_days,fresh_order_days,fresh_delivery_days)'
           )
           .eq('employee_id', employeeId)
           .gte('date', monthStart)
@@ -208,6 +209,9 @@ export default function EmployeeMonthlyReportPage() {
               {employee ? (
                 <p className="mt-1 text-lg font-semibold text-gray-800">
                   {employee.name}
+                  {!isEmployeeActive(employee) ? (
+                    <span className="print:hidden"> ({t.inactive})</span>
+                  ) : null}
                 </p>
               ) : !loading ? (
                 <p className="mt-1 text-sm text-amber-700">Employee not found.</p>

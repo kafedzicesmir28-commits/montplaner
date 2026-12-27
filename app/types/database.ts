@@ -5,7 +5,7 @@ export interface Employee {
   employment_start_date?: string | null;
   birth_date?: string | null;
   store_id?: string | null;
-  is_active?: boolean;
+  is_active?: boolean | null;
   sort_order?: number | null;
   /** Optional; used for estimated cost in reports (same unit as UI currency). */
   hourly_rate?: number | null;

@@ -10,6 +10,13 @@ import { supabase } from '@/lib/supabaseClient';
 import { t } from '@/lib/translations';
 import { formatErrorMessage } from '@/lib/utils';
 import { getCurrentAuthProfile } from '@/lib/authProfile';
+import { fetchAllPaged } from '@/lib/supabasePaged';
+import {
+  berlinYear,
+  employeeIdsWithActivityInRange,
+  filterEmployeesForPeriod,
+} from '@/lib/employeeVisibility';
+import type { Vacation } from '@/types/database';
 
 const MONTH_OPTIONS = [
   { key: 'januar', label: 'Januar' },
@@ -136,7 +143,7 @@ function MontatsplanerShell({
 }
 
 export default function MontatsplanerPage() {
-  const [year, setYear] = useState(() => new Date().getFullYear());
+  const [year, setYear] = useState(() => berlinYear());
   const [employees, setEmployees] = useState<HeaderEmployee[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -148,19 +155,55 @@ export default function MontatsplanerPage() {
     setLoading(true);
     setError(null);
     try {
-      const { data: empRows, error: empErr } = await supabase
-        .from('employees')
-        .select('id, name')
-        .order('name');
-      if (empErr) throw empErr;
-      const list = (empRows || []).map((e) => ({ id: e.id as string, name: e.name as string }));
+      const yearStart = `${year}-01-01`;
+      const yearEnd = `${year}-12-31`;
+      const [empRes, assignPaged, vacPaged] = await Promise.all([
+        supabase.from('employees').select('id, name, is_active').order('name'),
+        fetchAllPaged<{ employee_id: string; date: string }>((from, to) =>
+          supabase
+            .from('shift_assignments')
+            .select('employee_id, date')
+            .gte('date', yearStart)
+            .lte('date', yearEnd)
+            .order('date', { ascending: true })
+            .range(from, to)
+        ),
+        fetchAllPaged<Pick<Vacation, 'employee_id' | 'start_date' | 'end_date'>>((from, to) =>
+          supabase
+            .from('vacations')
+            .select('employee_id, start_date, end_date')
+            .lte('start_date', yearEnd)
+            .gte('end_date', yearStart)
+            .order('start_date', { ascending: true })
+            .range(from, to)
+        ),
+      ]);
+      if (empRes.error) throw empRes.error;
+      if (assignPaged.error) throw assignPaged.error;
+      if (vacPaged.error) throw vacPaged.error;
+      const allEmployees = (empRes.data || []).map((e) => ({
+        id: e.id as string,
+        name: e.name as string,
+        is_active: (e.is_active as boolean | null | undefined) ?? true,
+      }));
+      const activityIds = employeeIdsWithActivityInRange(
+        assignPaged.data,
+        vacPaged.data,
+        yearStart,
+        yearEnd
+      );
+      const list = filterEmployeesForPeriod(allEmployees, activityIds).map((e) => ({
+        id: e.id,
+        name: e.name,
+        is_active: e.is_active,
+      }));
       setEmployees(list);
     } catch (e) {
       setError(formatErrorMessage(e));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [year]);
 
   useEffect(() => {
     void loadEmployees();
