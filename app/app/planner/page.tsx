@@ -5,12 +5,19 @@ import AuthGuard from '@/components/AuthGuard';
 import Layout from '@/components/Layout';
 import { supabase } from '@/lib/supabaseClient';
 import { Employee, Store, Shift, ShiftAssignment, Vacation } from '@/types/database';
-import { getDaysInMonth, formatDate } from '@/lib/utils';
+import { getDaysInMonth, formatDate, formatErrorMessage } from '@/lib/utils';
 import { t } from '@/lib/translations';
 import PlannerGrid from '@/components/PlannerGrid';
 import { resolveStoreColor, storeTextColor } from '@/lib/storeColors';
 import { getCurrentAuthProfile } from '@/lib/authProfile';
 import { fetchAllPaged } from '@/lib/supabasePaged';
+import {
+  berlinCalendarDate,
+  canCreateAssignmentOnDate,
+  employeeIdsWithActivityInRange,
+  filterEmployeesForPeriod,
+} from '@/lib/employeeVisibility';
+import { assertCanInsertAssignment, assertCanUpdateAssignment } from '@/lib/employeeStatusGuard';
 
 type PlannerAssignmentRow = ShiftAssignment & {
   store?: (Store & { color?: string | null }) | null;
@@ -102,7 +109,7 @@ export default function PlannerPage() {
   const [vacations, setVacations] = useState<Vacation[]>([]);
   const [loading, setLoading] = useState(true);
   const [storesLoaded, setStoresLoaded] = useState(false);
-  const [currentDate, setCurrentDate] = useState(new Date());
+  const [currentDate, setCurrentDate] = useState(() => berlinCalendarDate());
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
   const [selectedStartWeek, setSelectedStartWeek] = useState<string>('');
   const [selectedPrintWeekCount, setSelectedPrintWeekCount] = useState<PlannerPrintWeekCount>(1);
@@ -122,7 +129,7 @@ export default function PlannerPage() {
   const days = getDaysInMonth(year, month);
 
   const activeWeekMeta = useMemo(() => {
-    const today = new Date();
+    const today = berlinCalendarDate();
     const anchorDate =
       today.getFullYear() === year && today.getMonth() === month
         ? today
@@ -166,6 +173,40 @@ export default function PlannerPage() {
 
   const selectedPrintIsValid =
     selectedStartWeek !== '' && printWeekOptions.some((opt) => opt.id === selectedStartWeek);
+
+  const monthStartStr = formatDate(new Date(year, month, 1));
+  const monthEndStr = formatDate(new Date(year, month + 1, 0));
+  const visibleEmployees = useMemo(() => {
+    const activityIds = employeeIdsWithActivityInRange(
+      assignments,
+      vacations,
+      monthStartStr,
+      monthEndStr
+    );
+    return filterEmployeesForPeriod(employees, activityIds);
+  }, [assignments, employees, monthEndStr, monthStartStr, vacations]);
+
+  const printVisibleEmployees = useMemo(() => {
+    if (printDays.length === 0) return visibleEmployees;
+    const printStart = formatDate(printDays[0]!);
+    const printEnd = formatDate(printDays[printDays.length - 1]!);
+    const activityIds = employeeIdsWithActivityInRange(assignments, vacations, printStart, printEnd);
+    return filterEmployeesForPeriod(employees, activityIds);
+  }, [assignments, employees, printDays, vacations, visibleEmployees]);
+
+  const employeeHasAssignmentOnDate = useCallback(
+    (employeeId: string, dateStr: string) =>
+      assignments.some((row) => row.employee_id === employeeId && row.date === dateStr),
+    [assignments]
+  );
+
+  const canCreateForEmployeeOnDate = useCallback(
+    (employeeId: string, dateStr: string) => {
+      const employee = employees.find((row) => row.id === employeeId);
+      return employee ? canCreateAssignmentOnDate(employee, dateStr) : false;
+    },
+    [employees]
+  );
 
   useEffect(() => {
     const loadCompanyName = async () => {
@@ -272,9 +313,10 @@ export default function PlannerPage() {
       setStoresLoaded(false);
     }
     try {
+      const today = berlinCalendarDate();
       const anchorDate =
-        new Date().getFullYear() === year && new Date().getMonth() === month
-          ? new Date()
+        today.getFullYear() === year && today.getMonth() === month
+          ? today
           : new Date(year, month, 1);
       const planWeekYear = getISOWeekYear(anchorDate);
       const plannerRangeStart = startOfISOWeekFromYearWeek(planWeekYear, 1);
@@ -286,7 +328,7 @@ export default function PlannerPage() {
 
       const assignmentSelect = `
             *,
-            store:stores(
+            store:stores!shift_assignments_store_id_fkey(
               id,
               name,
               color,
@@ -397,6 +439,10 @@ export default function PlannerPage() {
   };
 
   const handleStoreDrop = useCallback((employeeId: string, dateStr: string, storeId: string | null) => {
+    if (!canCreateForEmployeeOnDate(employeeId, dateStr) && !employeeHasAssignmentOnDate(employeeId, dateStr)) {
+      alert(t.plannerInactiveNoNewAssignment);
+      return;
+    }
     const key = `${employeeId}:${dateStr}`;
     setPendingStoreByKey((prev) => {
       const next: Record<string, string> = {};
@@ -408,30 +454,61 @@ export default function PlannerPage() {
       if (storeId) next[key] = storeId;
       return next;
     });
-  }, []);
+  }, [canCreateForEmployeeOnDate, employeeHasAssignmentOnDate]);
 
   const handleStatusDrop = useCallback(async (
     employeeId: string,
     dateStr: string,
     statusType: 'FREI' | 'KRANK' | 'FERIEN'
   ) => {
+    if (!canCreateForEmployeeOnDate(employeeId, dateStr) && !employeeHasAssignmentOnDate(employeeId, dateStr)) {
+      alert(t.plannerInactiveNoNewAssignment);
+      return;
+    }
     try {
-      const { error: deleteError } = await supabase
-        .from('shift_assignments')
-        .delete()
-        .eq('employee_id', employeeId)
-        .eq('date', dateStr);
-      if (deleteError) throw deleteError;
-      const { error } = await supabase.from('shift_assignments').insert({
-        employee_id: employeeId,
-        date: dateStr,
-        assignment_type: statusType,
-        shift_id: null,
-        store_id: null,
-        custom_start_time: null,
-        custom_end_time: null,
-      });
-      if (error) throw error;
+      const existingRows = assignments.filter(
+        (row) => row.employee_id === employeeId && row.date === dateStr
+      );
+      if (existingRows.length > 0) {
+        const [keep, ...extras] = existingRows;
+        await assertCanUpdateAssignment(
+          { employeeId, date: dateStr },
+          { employeeId: keep!.employee_id, date: keep!.date }
+        );
+        const { error: updateError } = await supabase
+          .from('shift_assignments')
+          .update({
+            assignment_type: statusType,
+            shift_id: null,
+            store_id: null,
+            custom_start_time: null,
+            custom_end_time: null,
+          })
+          .eq('id', keep!.id);
+        if (updateError) throw updateError;
+        if (extras.length > 0) {
+          const { error: extraDeleteError } = await supabase
+            .from('shift_assignments')
+            .delete()
+            .in(
+              'id',
+              extras.map((row) => row.id)
+            );
+          if (extraDeleteError) throw extraDeleteError;
+        }
+      } else {
+        await assertCanInsertAssignment(employeeId, dateStr);
+        const { error } = await supabase.from('shift_assignments').insert({
+          employee_id: employeeId,
+          date: dateStr,
+          assignment_type: statusType,
+          shift_id: null,
+          store_id: null,
+          custom_start_time: null,
+          custom_end_time: null,
+        });
+        if (error) throw error;
+      }
       setPendingStoreByKey((prev) => {
         const next = { ...prev };
         delete next[`${employeeId}:${dateStr}`];
@@ -439,13 +516,15 @@ export default function PlannerPage() {
       });
       await fetchAllData({ preserveView: true });
     } catch (e: unknown) {
-      console.error('Status drop save failed:', e);
+      const message = formatErrorMessage(e);
+      console.error('Status drop save failed:', message, e);
+      alert(message);
     }
-  }, [fetchAllData]);
+  }, [assignments, canCreateForEmployeeOnDate, employeeHasAssignmentOnDate, fetchAllData]);
 
   const swapEmployeePosition = useCallback(async (employeeId: string, newPosition: number) => {
     if (savingEmployeeOrder) return;
-    const sorted = [...employees].sort((a, b) => {
+    const sorted = [...visibleEmployees].sort((a, b) => {
       const ao = a.sort_order ?? Number.MAX_SAFE_INTEGER;
       const bo = b.sort_order ?? Number.MAX_SAFE_INTEGER;
       if (ao !== bo) return ao - bo;
@@ -473,7 +552,11 @@ export default function PlannerPage() {
       if (ao !== bo) return ao - bo;
       return a.name.localeCompare(b.name);
     });
-    setEmployees(persistedOrder);
+    setEmployees((prev) => {
+      const visibleIds = new Set(persistedOrder.map((row) => row.id));
+      const hidden = prev.filter((row) => !visibleIds.has(row.id));
+      return [...persistedOrder, ...hidden];
+    });
     setSavingEmployeeOrder(true);
     try {
       const updates = [
@@ -490,7 +573,7 @@ export default function PlannerPage() {
     } finally {
       setSavingEmployeeOrder(false);
     }
-  }, [employees, fetchAllData, savingEmployeeOrder]);
+  }, [fetchAllData, savingEmployeeOrder, visibleEmployees]);
 
   const openPrintModal = useCallback(() => {
     if (printSelection) {
@@ -632,7 +715,7 @@ export default function PlannerPage() {
           </div>
 
           <PlannerGrid
-            employees={employees}
+            employees={visibleEmployees}
             days={days}
             assignments={assignments}
             vacations={vacations}
@@ -745,7 +828,7 @@ export default function PlannerPage() {
                 </p>
                 </div>
                 <PlannerGrid
-                  employees={employees}
+                  employees={printVisibleEmployees}
                   days={printDays}
                   assignments={assignments}
                   vacations={vacations}

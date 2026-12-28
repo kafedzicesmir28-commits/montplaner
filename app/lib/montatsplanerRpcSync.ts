@@ -117,7 +117,7 @@ export async function fetchRpcHoursForYear(
         supabase
           .from('shift_assignments')
           .select(
-            `employee_id, date, assignment_type, custom_start_time, custom_end_time, custom_break_minutes, shift_id, store_id, shift:shifts(${SHIFT_EMBED})`
+            `employee_id, date, assignment_type, custom_start_time, custom_end_time, custom_break_minutes, shift_id, store_id, shift:shifts!shift_assignments_shift_id_fkey(${SHIFT_EMBED})`
           )
           .gte('date', start)
           .lte('date', end)

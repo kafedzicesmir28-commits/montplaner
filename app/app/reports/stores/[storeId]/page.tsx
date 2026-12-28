@@ -6,8 +6,9 @@ import AuthGuard from '@/components/AuthGuard';
 import Layout from '@/components/Layout';
 import { supabase } from '@/lib/supabaseClient';
 import type { Employee, Shift, ShiftAssignment, Store } from '@/types/database';
-import { formatDate, formatErrorMessage } from '@/lib/utils';
+import { formatDate, formatErrorMessage, parseYmdLocal } from '@/lib/utils';
 import { resolveStoreColor, storeTextColor } from '@/lib/storeColors';
+import { berlinYear, berlinYearMonth } from '@/lib/employeeVisibility';
 
 type StoreRow = Store & { color?: string | null };
 
@@ -46,7 +47,7 @@ function effectiveTimes(row: AssignmentRow): { start: string; end: string } {
 
 /** ISO week number + year for grouping label (local date). */
 function isoWeekKey(dateStr: string): { label: string; sort: string } {
-  const d = new Date(dateStr);
+  const d = parseYmdLocal(dateStr);
   const x = new Date(d.getFullYear(), d.getMonth(), d.getDate());
   x.setDate(x.getDate() + 3 - ((x.getDay() + 6) % 7));
   const week1 = new Date(x.getFullYear(), 0, 4);
@@ -67,8 +68,7 @@ export default function StoreMonthlyOverviewPage() {
   const storeId = typeof params.storeId === 'string' ? params.storeId : '';
 
   const [monthValue, setMonthValue] = useState(() => {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    return berlinYearMonth();
   });
 
   const [store, setStore] = useState<StoreRow | null>(null);
@@ -78,7 +78,7 @@ export default function StoreMonthlyOverviewPage() {
 
   const { year, monthIndex, monthStart, monthEnd } = useMemo(() => {
     const [y, m] = monthValue.split('-').map(Number);
-    const year = y || new Date().getFullYear();
+    const year = y || berlinYear();
     const monthIndex = (m || 1) - 1;
     const first = new Date(year, monthIndex, 1);
     const last = new Date(year, monthIndex + 1, 0);
@@ -99,7 +99,7 @@ export default function StoreMonthlyOverviewPage() {
         supabase.from('stores').select('*').eq('id', storeId).maybeSingle(),
         supabase
           .from('shift_assignments')
-          .select('*, employee:employees(*), shift:shifts(*)')
+          .select('*, employee:employees!shift_assignments_employee_id_fkey(*), shift:shifts!shift_assignments_shift_id_fkey(*)')
           .eq('store_id', storeId)
           .gte('date', monthStart)
           .lte('date', monthEnd)

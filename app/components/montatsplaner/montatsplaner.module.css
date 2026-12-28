@@ -117,6 +117,10 @@
   text-align: center;
 }
 
+.screenInactiveMark {
+  font-weight: 500;
+}
+
 .monthCell {
   width: var(--year-col-w);
   min-width: var(--year-col-w);
@@ -426,6 +430,16 @@
   .cellInput {
     font-size: inherit !important;
   }
+}
+
+@media print {
+  .screenInactiveMark {
+    display: none !important;
+  }
+}
+
+.pdfExportCapture .screenInactiveMark {
+  display: none !important;
 }
 
 /* PDF capture only — keeps previous row/cell heights in exports (html2canvas). */

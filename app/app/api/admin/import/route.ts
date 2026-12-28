@@ -139,6 +139,31 @@ function extractCompanyIds(rows: ImportJsonRow[]) {
   return ids;
 }
 
+const INACTIVE_EMPLOYEE_IMPORT_MESSAGES = [
+  'Inaktive Mitarbeitende können keine neuen aktuellen oder zukünftigen Schichten erhalten.',
+  'Inaktive Mitarbeitende können bestehende Schichten nicht auf ein aktuelles oder zukünftiges Datum verschieben oder übertragen.',
+  'Für inaktive Mitarbeitende kann kein neuer aktueller oder zukünftiger Urlaub angelegt werden.',
+  'Aktueller oder zukünftiger Urlaub kann nicht auf inaktive Mitarbeitende übertragen werden.',
+  'Urlaub inaktiver Mitarbeitender darf keine zusätzlichen aktuellen oder zukünftigen Urlaubstage erhalten.',
+];
+
+function extractErrorMessage(error: unknown): string {
+  if (error instanceof Error && error.message.trim()) {
+    return error.message;
+  }
+  if (typeof error === 'object' && error !== null && 'message' in error) {
+    const message = (error as { message?: unknown }).message;
+    if (typeof message === 'string' && message.trim()) {
+      return message;
+    }
+  }
+  return 'Import failed';
+}
+
+function isInactiveEmployeeBusinessRule(message: string): boolean {
+  return INACTIVE_EMPLOYEE_IMPORT_MESSAGES.some((known) => message.includes(known));
+}
+
 function buildAssignmentIdKey(row: ImportJsonRow) {
   const id = typeof row.id === 'string' ? row.id.trim() : '';
   return id || null;
@@ -212,13 +237,29 @@ export async function POST(request: NextRequest) {
         .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
         .map((id) => id.trim())
     );
+    const inferredIdsMissingFromBackup = [...inferredCompanyIds].filter(
+      (companyId) => !existingCompanyIds.has(companyId)
+    );
     const missingCompanyRows: ImportJsonRow[] = [];
-    for (const companyId of inferredCompanyIds) {
-      if (existingCompanyIds.has(companyId)) continue;
-      missingCompanyRows.push({
-        id: companyId,
-        name: `Imported Company ${companyId.slice(0, 8)}`,
-      });
+    if (inferredIdsMissingFromBackup.length > 0) {
+      const { data: existingDbCompanies, error: companyLookupError } = await admin
+        .from('companies')
+        .select('id')
+        .in('id', inferredIdsMissingFromBackup);
+      if (companyLookupError) throw companyLookupError;
+      const existingDbCompanyIds = new Set(
+        (existingDbCompanies ?? [])
+          .map((row) => row.id)
+          .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      );
+      for (const companyId of inferredIdsMissingFromBackup) {
+        // Keep existing company names and metadata. Placeholders are only for unknown ids.
+        if (existingDbCompanyIds.has(companyId)) continue;
+        missingCompanyRows.push({
+          id: companyId,
+          name: `Imported Company ${companyId.slice(0, 8)}`,
+        });
+      }
     }
     if (missingCompanyRows.length > 0) {
       rowsByTable.set('companies', [...companyRows, ...missingCompanyRows]);
@@ -254,19 +295,19 @@ export async function POST(request: NextRequest) {
       skipped_duplicates: skippedDuplicates,
     });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Import failed';
-    const status = message === 'Forbidden' ? 403 : message.includes('token') ? 401 : 500;
-    const details =
-      typeof error === 'object' && error !== null
-        ? {
-            code: 'code' in error ? String((error as { code?: unknown }).code ?? '') : undefined,
-            hint: 'hint' in error ? String((error as { hint?: unknown }).hint ?? '') : undefined,
-            details:
-              'details' in error ? String((error as { details?: unknown }).details ?? '') : undefined,
-          }
-        : undefined;
-
+    const message = extractErrorMessage(error);
     console.error('Admin import failed:', error);
-    return NextResponse.json({ error: message, ...details }, { status });
+
+    if (message === 'Forbidden') {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+    if (message.includes('token')) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+    if (isInactiveEmployeeBusinessRule(message)) {
+      return NextResponse.json({ error: message }, { status: 400 });
+    }
+
+    return NextResponse.json({ error: 'Import failed' }, { status: 500 });
   }
 }

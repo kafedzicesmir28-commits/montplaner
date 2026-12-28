@@ -7,6 +7,11 @@ import type { Employee, Shift, ShiftAssignment, Store, Vacation } from '@/types/
 import { formatDate, formatErrorMessage, getDaysInMonth } from '@/lib/utils';
 import { t } from '@/lib/translations';
 import { resolveStoreColor, storeTextColor } from '@/lib/storeColors';
+import {
+  berlinCalendarDate,
+  employeeIdsWithActivityInRange,
+  filterEmployeesForPeriod,
+} from '@/lib/employeeVisibility';
 
 type StoreRow = Store & { color?: string | null };
 type PlannerAssignmentRow = ShiftAssignment & {
@@ -21,7 +26,7 @@ function headerStyle(color: string | null | undefined): { backgroundColor: strin
 }
 
 export default function StoreMonthlyPlannerView({ storeId }: { storeId: string }) {
-  const [currentDate, setCurrentDate] = useState(new Date());
+  const [currentDate, setCurrentDate] = useState(() => berlinCalendarDate());
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [stores, setStores] = useState<StoreRow[]>([]);
   const [shifts, setShifts] = useState<Shift[]>([]);
@@ -60,7 +65,7 @@ export default function StoreMonthlyPlannerView({ storeId }: { storeId: string }
           .from('shift_assignments')
           .select(`
             *,
-            store:stores(
+            store:stores!shift_assignments_store_id_fkey(
               id,
               name,
               color,
@@ -97,8 +102,10 @@ export default function StoreMonthlyPlannerView({ storeId }: { storeId: string }
         ShiftAssignment,
         'employee_id' | 'date' | 'store_id' | 'assignment_type'
       >[];
-      const activeEmployeeIds = new Set(assignmentRows.map((a) => a.employee_id));
-      const employeeRows = ((employeesRes.data || []) as Employee[]).filter((e) => activeEmployeeIds.has(e.id));
+      const assignedEmployeeIds = new Set(assignmentRows.map((a) => a.employee_id));
+      const activityIds = employeeIdsWithActivityInRange(allRows, (vacationsRes.data || []) as Vacation[], monthStart, monthEnd);
+      const periodEmployees = filterEmployeesForPeriod((employeesRes.data || []) as Employee[], activityIds);
+      const employeeRows = periodEmployees.filter((e) => assignedEmployeeIds.has(e.id));
       const storeIdsByEmployeeDate = new Map<string, Set<string>>();
       for (const row of allRows) {
         const key = `${row.employee_id}:${row.date}`;

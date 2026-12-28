@@ -9,6 +9,18 @@ import { Vacation, Employee } from '@/types/database';
 import { notifyPlannerAssignmentsChanged } from '@/lib/plannerEvents';
 import { t } from '@/lib/translations';
 import { getCurrentAuthProfile } from '@/lib/authProfile';
+import { parseYmdLocal } from '@/lib/utils';
+import { fetchAllPaged } from '@/lib/supabasePaged';
+import {
+  berlinYear,
+  canCreateAssignmentsForEmployee,
+  canCreateVacationForEmployee,
+  eachCalendarDay,
+  employeeIdsWithActivityInRange,
+  employeeOptionLabel,
+  filterEmployeesForPeriod,
+} from '@/lib/employeeVisibility';
+import { assertCanInsertVacation, assertCanUpdateVacation } from '@/lib/employeeStatusGuard';
 
 type WeeklyVacationRow = {
   weekLabel: string;
@@ -24,21 +36,7 @@ type WeekCell = {
 };
 
 function toDateOnly(value: string): Date {
-  return new Date(`${value}T00:00:00`);
-}
-
-function dayKey(d: Date): string {
-  return d.toISOString().slice(0, 10);
-}
-
-function eachDay(start: string, end: string): string[] {
-  const out: string[] = [];
-  const s = toDateOnly(start);
-  const e = toDateOnly(end);
-  for (let cur = new Date(s); cur <= e; cur.setDate(cur.getDate() + 1)) {
-    out.push(dayKey(cur));
-  }
-  return out;
+  return parseYmdLocal(value);
 }
 
 function isoWeek(dateStr: string): { label: string; key: string } {
@@ -100,7 +98,8 @@ export default function VacationsPage() {
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [overlapWarning, setOverlapWarning] = useState<string | null>(null);
-  const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
+  const [selectedYear, setSelectedYear] = useState(() => berlinYear());
+  const [yearAssignments, setYearAssignments] = useState<Array<{ employee_id: string; date: string }>>([]);
   const [companyName, setCompanyName] = useState('');
 
   useEffect(() => {
@@ -117,16 +116,24 @@ export default function VacationsPage() {
 
   const fetchData = async () => {
     try {
-      const [vacationsRes, employeesRes] = await Promise.all([
+      const [vacationsRes, employeesRes, assignmentsPaged] = await Promise.all([
         supabase
           .from('vacations')
           .select('*')
           .order('start_date', { ascending: false }),
         supabase.from('employees').select('*').order('name'),
+        fetchAllPaged<{ employee_id: string; date: string }>((from, to) =>
+          supabase
+            .from('shift_assignments')
+            .select('employee_id, date')
+            .order('date', { ascending: true })
+            .range(from, to)
+        ),
       ]);
 
       if (vacationsRes.error) throw vacationsRes.error;
       if (employeesRes.error) throw employeesRes.error;
+      if (assignmentsPaged.error) throw assignmentsPaged.error;
 
       const vacationsData = vacationsRes.data || [];
       const employeesData = employeesRes.data || [];
@@ -139,6 +146,7 @@ export default function VacationsPage() {
 
       setVacations(enrichedVacations);
       setEmployees(employeesData);
+      setYearAssignments(assignmentsPaged.data);
     } catch (error: any) {
       console.error('Error fetching data:', error.message);
       alert('Error loading data: ' + error.message);
@@ -156,6 +164,15 @@ export default function VacationsPage() {
     }
 
     try {
+      const selectedEmployee = employees.find((employee) => employee.id === employeeId);
+      if (!editingVacation && selectedEmployee && !canCreateVacationForEmployee(selectedEmployee, endDate)) {
+        alert(t.inactiveEmployeeNoNewVacation);
+        return;
+      }
+      if (!editingVacation) {
+        await assertCanInsertVacation(employeeId, endDate);
+      }
+
       const overlapCheck = await supabase
         .from('vacations')
         .select('id, employee_id, start_date, end_date')
@@ -175,6 +192,14 @@ export default function VacationsPage() {
       }
 
       if (editingVacation) {
+        await assertCanUpdateVacation(
+          { employeeId, startDate, endDate },
+          {
+            employeeId: editingVacation.employee_id,
+            startDate: editingVacation.start_date,
+            endDate: editingVacation.end_date,
+          }
+        );
         const { error } = await supabase
           .from('vacations')
           .update({
@@ -243,7 +268,7 @@ export default function VacationsPage() {
 
   const overlapDays = vacations.reduce<Record<string, Set<string>>>((acc, vacation) => {
     const emp = vacation.employee?.name || 'Unknown';
-    for (const d of eachDay(vacation.start_date, vacation.end_date)) {
+    for (const d of eachCalendarDay(vacation.start_date, vacation.end_date)) {
       if (!acc[d]) acc[d] = new Set<string>();
       acc[d]!.add(emp);
     }
@@ -258,7 +283,7 @@ export default function VacationsPage() {
     const byWeekEmp = new Map<string, WeeklyVacationRow>();
     for (const v of vacations) {
       const name = v.employee?.name || 'Unknown';
-      for (const d of eachDay(v.start_date, v.end_date)) {
+      for (const d of eachCalendarDay(v.start_date, v.end_date)) {
         const wk = isoWeek(d);
         const k = `${wk.key}:${name}`;
         const prev = byWeekEmp.get(k);
@@ -299,6 +324,24 @@ export default function VacationsPage() {
     }
     return map;
   }, [vacationsForYear]);
+  const gridEmployees = useMemo(() => {
+    const activityIds = employeeIdsWithActivityInRange(
+      yearAssignments,
+      vacationsForYear,
+      yearStart,
+      yearEnd
+    );
+    return filterEmployeesForPeriod(employees, activityIds);
+  }, [employees, vacationsForYear, yearAssignments, yearEnd, yearStart]);
+  const vacationFormEmployees = useMemo(() => {
+    if (!editingVacation) {
+      return employees;
+    }
+    return employees.filter(
+      (employee) =>
+        canCreateAssignmentsForEmployee(employee) || employee.id === editingVacation.employee_id
+    );
+  }, [editingVacation, employees]);
   const weekColorMap = useMemo(() => {
     const vacationWeeks = weeks
       .filter((w) =>
@@ -333,7 +376,7 @@ export default function VacationsPage() {
   const printVacationList = () => printByTarget('list');
   const yearOptions = useMemo(() => {
     const out: number[] = [];
-    for (let y = new Date().getFullYear() - 1; y <= 2040; y++) out.push(y);
+    for (let y = berlinYear() - 1; y <= 2040; y++) out.push(y);
     return out;
   }, []);
 
@@ -389,7 +432,11 @@ export default function VacationsPage() {
               </button>
               <button
                 type="button"
-                onClick={() => setShowModal(true)}
+                onClick={() => {
+                  setEditingVacation(null);
+                  resetForm();
+                  setShowModal(true);
+                }}
                 className="rounded-md bg-blue-600 px-4 py-2 text-white hover:bg-blue-700"
               >
                 {t.addVacation}
@@ -450,12 +497,12 @@ export default function VacationsPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {employees.map((emp, rowIdx) => {
+                  {gridEmployees.map((emp, rowIdx) => {
                     const empVac = vacationsByEmployee.get(emp.id) ?? [];
                     return (
                       <tr key={emp.id} className={rowIdx % 2 === 0 ? 'bg-blue-100' : 'bg-white'}>
                         <td className="sticky left-0 z-10 border border-gray-300 bg-inherit px-3 py-1.5 font-medium text-gray-900 print:static print:z-0 print:px-2 print:py-1.5 print:text-sm">
-                          {emp.name}
+                          {employeeOptionLabel(emp, t.inactive)}
                         </td>
                         {weeks.map((w, weekIdx) => {
                           const isEndOfMonthGroup =
@@ -526,8 +573,8 @@ export default function VacationsPage() {
               </thead>
               <tbody className="bg-white divide-y divide-gray-200">
                 {vacationsSortedByEmployeeName.map((vacation) => {
-                  const start = new Date(vacation.start_date);
-                  const end = new Date(vacation.end_date);
+                  const start = parseYmdLocal(vacation.start_date);
+                  const end = parseYmdLocal(vacation.end_date);
                   const days = Math.ceil((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)) + 1;
 
                   return (
@@ -625,9 +672,9 @@ export default function VacationsPage() {
                       className="w-full rounded-md border-2 border-gray-300 bg-white px-3 py-2 text-gray-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
                     >
                       <option value="">{t.selectEmployee}</option>
-                      {employees.map((employee) => (
+                      {vacationFormEmployees.map((employee) => (
                         <option key={employee.id} value={employee.id}>
-                          {employee.name}
+                          {employeeOptionLabel(employee, t.inactive)}
                         </option>
                       ))}
                     </select>

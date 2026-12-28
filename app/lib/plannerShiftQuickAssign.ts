@@ -2,6 +2,7 @@ import type { Shift, ShiftAssignment } from '@/types/database';
 import { supabase } from '@/lib/supabaseClient';
 import { formatErrorMessage } from '@/lib/utils';
 import { notifyPlannerAssignmentsChanged } from '@/lib/plannerEvents';
+import { assertCanInsertAssignment, assertCanUpdateAssignment } from '@/lib/employeeStatusGuard';
 
 export const PLANNER_BREAK_OPTIONS = [0, 30, 45, 60] as const;
 
@@ -134,6 +135,7 @@ export async function insertPlannerShift(
     custom_break_minutes: params.breakMinutes,
   };
   try {
+    await assertCanInsertAssignment(params.employeeId, params.dateStr);
     const { error } = await supabase.from('shift_assignments').insert(payload);
     if (error) throw error;
     notifyPlannerAssignmentsChanged();
@@ -158,9 +160,23 @@ export async function upsertQuickPlannerShift(
   };
   try {
     if (params.assignmentId) {
+      const { data: existing, error: existingError } = await supabase
+        .from('shift_assignments')
+        .select('employee_id, date')
+        .eq('id', params.assignmentId)
+        .maybeSingle();
+      if (existingError) throw existingError;
+      if (!existing) {
+        throw new Error('Schichtzuweisung wurde nicht gefunden.');
+      }
+      await assertCanUpdateAssignment(
+        { employeeId: params.employeeId, date: params.dateStr },
+        { employeeId: existing.employee_id, date: existing.date }
+      );
       const { error } = await supabase.from('shift_assignments').update(payload).eq('id', params.assignmentId);
       if (error) throw error;
     } else {
+      await assertCanInsertAssignment(params.employeeId, params.dateStr);
       const { error } = await supabase.from('shift_assignments').insert(payload);
       if (error) throw error;
     }

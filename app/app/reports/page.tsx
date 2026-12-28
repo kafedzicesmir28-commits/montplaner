@@ -19,6 +19,11 @@ import { resolveStoreColor } from '@/lib/storeColors';
 import type { Employee, Shift, ShiftAssignment, Store, Vacation } from '@/types/database';
 import { t } from '@/lib/translations';
 import { BarChart3 } from 'lucide-react';
+import {
+  berlinCalendarDate,
+  employeeIdsWithActivityInRange,
+  filterEmployeesForPeriod,
+} from '@/lib/employeeVisibility';
 
 type AssignRow = ShiftAssignment & {
   custom_start_time?: string | null;
@@ -46,12 +51,12 @@ function monthLabel(yyyyMm: string): string {
 
 export default function ReportsHubPage() {
   const [startDate, setStartDate] = useState(() => {
-    const date = new Date();
+    const date = berlinCalendarDate();
     date.setDate(1);
     return formatDate(date);
   });
   const [endDate, setEndDate] = useState(() => {
-    const date = new Date();
+    const date = berlinCalendarDate();
     date.setMonth(date.getMonth() + 1, 0);
     return formatDate(date);
   });
@@ -90,7 +95,7 @@ export default function ReportsHubPage() {
           .order('name', { ascending: true }),
         supabase
           .from('shift_assignments')
-          .select('*, shift:shifts(*)')
+          .select('*, shift:shifts!shift_assignments_shift_id_fkey(*)')
           .gte('date', startDate)
           .lte('date', endDate),
         supabase
@@ -105,9 +110,11 @@ export default function ReportsHubPage() {
       if (assignRes.error) throw assignRes.error;
       if (vacRes.error) throw vacRes.error;
 
-      const listEmployees = (employeesRes.data || []) as Employee[];
+      const allEmployees = (employeesRes.data || []) as Employee[];
       const assignRows = (assignRes.data || []) as PlannerShiftAssignmentRow[];
       const vacations = (vacRes.data || []) as Vacation[];
+      const activityIds = employeeIdsWithActivityInRange(assignRows, vacations, startDate, endDate);
+      const listEmployees = filterEmployeesForPeriod(allEmployees, activityIds);
       setStores((storesRes.data || []) as Store[]);
       setEmployees(listEmployees);
       setAssignments((assignRes.data || []) as AssignRow[]);

@@ -15,6 +15,12 @@ import { formatDate, formatErrorMessage, monthsFirstOfMonthInRange, parseYmdLoca
 import { HoursCalculation, Employee, Vacation } from '@/types/database';
 import { t } from '@/lib/translations';
 import { getCurrentAuthProfile } from '@/lib/authProfile';
+import {
+  berlinCalendarDate,
+  employeeIdsWithActivityInRange,
+  filterEmployeesForPeriod,
+  isEmployeeActive,
+} from '@/lib/employeeVisibility';
 
 type RpcRow = {
   normal_hours: number;
@@ -39,14 +45,15 @@ function formatPeriodLabelCsv(startYmd: string, endYmd: string): string {
 
 export default function AccountantPage() {
   const [hoursData, setHoursData] = useState<HoursCalculation[]>([]);
+  const [inactiveEmployeeIds, setInactiveEmployeeIds] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
   const [startDate, setStartDate] = useState(() => {
-    const date = new Date();
+    const date = berlinCalendarDate();
     date.setDate(1);
     return formatDate(date);
   });
   const [endDate, setEndDate] = useState(() => {
-    const date = new Date();
+    const date = berlinCalendarDate();
     date.setMonth(date.getMonth() + 1, 0);
     return formatDate(date);
   });
@@ -64,6 +71,7 @@ export default function AccountantPage() {
     try {
       if (rangeInvalid) {
         setHoursData([]);
+        setInactiveEmployeeIds(new Set());
         return;
       }
 
@@ -71,7 +79,7 @@ export default function AccountantPage() {
         supabase.from('employees').select('*').order('name'),
         supabase
           .from('shift_assignments')
-          .select('employee_id, date, assignment_type, custom_start_time, custom_end_time, custom_break_minutes, shift_id, store_id, shift:shifts(*)')
+          .select('employee_id, date, assignment_type, custom_start_time, custom_end_time, custom_break_minutes, shift_id, store_id, shift:shifts!shift_assignments_shift_id_fkey(*)')
           .gte('date', startDate)
           .lte('date', endDate),
         supabase
@@ -88,9 +96,11 @@ export default function AccountantPage() {
       const list = (employeesRes.data || []) as Employee[];
       const assignments = (assignRes.data || []) as unknown as PlannerShiftAssignmentRow[];
       const vacations = (vacRes.data || []) as Vacation[];
+      const activityIds = employeeIdsWithActivityInRange(assignments, vacations, startDate, endDate);
+      const visibleEmployees = filterEmployeesForPeriod(list, activityIds);
 
       const rows = getAllEmployeesHoursInPeriod(
-        list.map((e) => ({ id: e.id, name: e.name })),
+        visibleEmployees.map((e) => ({ id: e.id, name: e.name })),
         startDate,
         endDate,
         assignments,
@@ -98,6 +108,9 @@ export default function AccountantPage() {
       );
 
       setHoursData(rows);
+      setInactiveEmployeeIds(
+        new Set(visibleEmployees.filter((e) => !isEmployeeActive(e)).map((e) => e.id)),
+      );
 
       if (process.env.NODE_ENV === 'development' && list.length > 0) {
         const months = monthsFirstOfMonthInRange(startDate, endDate);
@@ -388,7 +401,12 @@ export default function AccountantPage() {
               <tbody className="divide-y divide-gray-200 bg-white">
                 {hoursData.map((data, index) => (
                   <tr key={data.employee_id} className={index % 2 === 0 ? 'bg-white' : 'bg-gray-50'}>
-                    <td className="whitespace-nowrap px-4 py-3 font-medium text-gray-900">{data.employee_name}</td>
+                    <td className="whitespace-nowrap px-4 py-3 font-medium text-gray-900">
+                      {data.employee_name}
+                      {inactiveEmployeeIds.has(data.employee_id) ? (
+                        <span className="print:hidden"> ({t.inactive})</span>
+                      ) : null}
+                    </td>
                     <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums font-semibold text-gray-900">
                       {formatHours(data.total_hours)}
                     </td>

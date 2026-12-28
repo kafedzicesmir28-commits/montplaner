@@ -14,6 +14,7 @@ import { t } from '@/lib/translations';
 import { supabase } from '@/lib/supabaseClient';
 import { formatErrorMessage } from '@/lib/utils';
 import { notifyPlannerAssignmentsChanged } from '@/lib/plannerEvents';
+import { assertCanInsertAssignment, assertCanUpdateAssignment } from '@/lib/employeeStatusGuard';
 import type { ShiftAssignment } from '@/types/database';
 
 type StoreRow = Pick<Store, 'id' | 'name'> & { color?: string | null };
@@ -106,22 +107,46 @@ export function PlannerClickAssignModal({
       setSaving(true);
       setError(null);
       try {
-        const { error: deleteError } = await supabase
-          .from('shift_assignments')
-          .delete()
-          .eq('employee_id', employeeId)
-          .eq('date', dateStr);
-        if (deleteError) throw deleteError;
-        const { error } = await supabase.from('shift_assignments').insert({
-          employee_id: employeeId,
-          date: dateStr,
-          assignment_type: statusType,
-          shift_id: null,
-          store_id: null,
-          custom_start_time: null,
-          custom_end_time: null,
-        });
-        if (error) throw error;
+        if (dayAssignments.length > 0) {
+          const [keep, ...extras] = dayAssignments;
+          await assertCanUpdateAssignment(
+            { employeeId, date: dateStr },
+            { employeeId, date: dateStr }
+          );
+          const { error: updateError } = await supabase
+            .from('shift_assignments')
+            .update({
+              assignment_type: statusType,
+              shift_id: null,
+              store_id: null,
+              custom_start_time: null,
+              custom_end_time: null,
+            })
+            .eq('id', keep!.id);
+          if (updateError) throw updateError;
+          if (extras.length > 0) {
+            const { error: extraDeleteError } = await supabase
+              .from('shift_assignments')
+              .delete()
+              .in(
+                'id',
+                extras.map((row) => row.id)
+              );
+            if (extraDeleteError) throw extraDeleteError;
+          }
+        } else {
+          await assertCanInsertAssignment(employeeId, dateStr);
+          const { error } = await supabase.from('shift_assignments').insert({
+            employee_id: employeeId,
+            date: dateStr,
+            assignment_type: statusType,
+            shift_id: null,
+            store_id: null,
+            custom_start_time: null,
+            custom_end_time: null,
+          });
+          if (error) throw error;
+        }
         notifyPlannerAssignmentsChanged();
         await onSaved();
         resetAndClose();
@@ -131,7 +156,7 @@ export function PlannerClickAssignModal({
         setSaving(false);
       }
     },
-    [dateStr, employeeId, onSaved, resetAndClose]
+    [dateStr, dayAssignments, employeeId, onSaved, resetAndClose]
   );
 
   const handlePickShift = useCallback(
