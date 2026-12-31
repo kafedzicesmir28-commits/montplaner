@@ -10,15 +10,13 @@ import { notifyPlannerAssignmentsChanged } from '@/lib/plannerEvents';
 import { t } from '@/lib/translations';
 import { getCurrentAuthProfile } from '@/lib/authProfile';
 import { parseYmdLocal } from '@/lib/utils';
-import { fetchAllPaged } from '@/lib/supabasePaged';
 import {
   berlinYear,
   canCreateAssignmentsForEmployee,
   canCreateVacationForEmployee,
   eachCalendarDay,
-  employeeIdsWithActivityInRange,
   employeeOptionLabel,
-  filterEmployeesForPeriod,
+  isEmployeeActive,
 } from '@/lib/employeeVisibility';
 import { assertCanInsertVacation, assertCanUpdateVacation } from '@/lib/employeeStatusGuard';
 
@@ -99,7 +97,6 @@ export default function VacationsPage() {
   const [endDate, setEndDate] = useState('');
   const [overlapWarning, setOverlapWarning] = useState<string | null>(null);
   const [selectedYear, setSelectedYear] = useState(() => berlinYear());
-  const [yearAssignments, setYearAssignments] = useState<Array<{ employee_id: string; date: string }>>([]);
   const [companyName, setCompanyName] = useState('');
 
   useEffect(() => {
@@ -116,24 +113,16 @@ export default function VacationsPage() {
 
   const fetchData = async () => {
     try {
-      const [vacationsRes, employeesRes, assignmentsPaged] = await Promise.all([
+      const [vacationsRes, employeesRes] = await Promise.all([
         supabase
           .from('vacations')
           .select('*')
           .order('start_date', { ascending: false }),
         supabase.from('employees').select('*').order('name'),
-        fetchAllPaged<{ employee_id: string; date: string }>((from, to) =>
-          supabase
-            .from('shift_assignments')
-            .select('employee_id, date')
-            .order('date', { ascending: true })
-            .range(from, to)
-        ),
       ]);
 
       if (vacationsRes.error) throw vacationsRes.error;
       if (employeesRes.error) throw employeesRes.error;
-      if (assignmentsPaged.error) throw assignmentsPaged.error;
 
       const vacationsData = vacationsRes.data || [];
       const employeesData = employeesRes.data || [];
@@ -146,7 +135,6 @@ export default function VacationsPage() {
 
       setVacations(enrichedVacations);
       setEmployees(employeesData);
-      setYearAssignments(assignmentsPaged.data);
     } catch (error: any) {
       console.error('Error fetching data:', error.message);
       alert('Error loading data: ' + error.message);
@@ -324,15 +312,10 @@ export default function VacationsPage() {
     }
     return map;
   }, [vacationsForYear]);
-  const gridEmployees = useMemo(() => {
-    const activityIds = employeeIdsWithActivityInRange(
-      yearAssignments,
-      vacationsForYear,
-      yearStart,
-      yearEnd
-    );
-    return filterEmployeesForPeriod(employees, activityIds);
-  }, [employees, vacationsForYear, yearAssignments, yearEnd, yearStart]);
+  const gridEmployees = useMemo(
+    () => employees.filter((employee) => isEmployeeActive(employee)),
+    [employees]
+  );
   const vacationFormEmployees = useMemo(() => {
     if (!editingVacation) {
       return employees;

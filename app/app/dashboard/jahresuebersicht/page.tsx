@@ -472,7 +472,16 @@ export default function JahresuebersichtPage() {
   };
 
   const renderSection = (months: YearOverviewMonth[]) => (
-    <table className="w-full min-w-[980px] border-collapse text-sm">
+    <table className="jahresuebersicht-table w-full min-w-[980px] table-fixed border-collapse text-sm print:min-w-0">
+      <colgroup>
+        <col className="jahresuebersicht-label-col" />
+        <col className="jahresuebersicht-month-col" />
+        <col className="jahresuebersicht-month-col" />
+        <col className="jahresuebersicht-month-col" />
+        <col className="jahresuebersicht-month-col" />
+        <col className="jahresuebersicht-month-col" />
+        <col className="jahresuebersicht-month-col" />
+      </colgroup>
       <thead>
         <tr>
           <th className="border border-black bg-[#8b0000] px-2 py-2 text-left font-bold text-white"> </th>
@@ -632,8 +641,8 @@ export default function JahresuebersichtPage() {
           {loading ? <p className="text-sm text-gray-600">Loading yearly overview...</p> : null}
 
           {!loading && !error ? (
-            <div className="overflow-x-auto rounded-md border-2 border-black bg-white shadow-sm">
-              <div className="border-b-2 border-black bg-[#0d47a1] px-3 py-2 text-center text-lg font-bold text-white">
+            <div className="jahresuebersicht-print-wrap overflow-x-auto rounded-md border-2 border-black bg-white shadow-sm print:overflow-visible print:rounded-none print:shadow-none">
+              <div className="border-b-2 border-black bg-[#0d47a1] px-3 py-2 text-center text-lg font-bold text-white print:px-2 print:py-1.5 print:text-base">
                 Arbeitszeit Jahresubersicht von {selectedEmployee?.name ?? '-'} {year}
               </div>
               {renderSection(topMonths)}
@@ -647,10 +656,38 @@ export default function JahresuebersichtPage() {
         </div>
       </Layout>
       <style jsx global>{`
+        .jahresuebersicht-label-col {
+          width: 28%;
+        }
+        .jahresuebersicht-month-col {
+          width: 12%;
+        }
         @media print {
           * {
             -webkit-print-color-adjust: exact !important;
             print-color-adjust: exact !important;
+          }
+          @page {
+            size: A4 portrait;
+            margin: 8mm;
+          }
+          .jahresuebersicht-print-wrap {
+            overflow: visible !important;
+            width: 100% !important;
+            max-width: 100% !important;
+          }
+          .jahresuebersicht-table {
+            min-width: 0 !important;
+            width: 100% !important;
+            max-width: 100% !important;
+            table-layout: fixed !important;
+            font-size: 10px !important;
+          }
+          .jahresuebersicht-table th,
+          .jahresuebersicht-table td {
+            padding: 3px 4px !important;
+            overflow: hidden;
+            word-break: break-word;
           }
         }
       `}</style>
